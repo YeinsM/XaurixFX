@@ -255,3 +255,116 @@ test('migration checksum changes are rejected without changing applied schema', 
     await pool.query('UPDATE schema_migrations SET checksum = $1 WHERE version = $2', [original.rows[0].checksum, '001_initial.sql']);
   }
 });
+
+test('USDT purchase: unique amount, verified transfer, single use of a hash and level unlock', async () => {
+  const register = async (email: string) => app.inject({ method: 'POST', url: '/api/auth/register', headers, payload: { name: 'Buyer Person', email, password } });
+  const buyer = await register('buyer@example.com');
+  const other = await register('other-buyer@example.com');
+  const boss = await register('boss@example.com');
+  const receiver = '0x0738f7da0ab0e5651b7a8ce4e2dc2dbaf14fbe59';
+  const transfer = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
+  // Cadena simulada: hash -> importe; head controla las confirmaciones.
+  const txs = new Map<string, bigint>();
+  let head = 1000;
+  const rpc = async (method: string, params: unknown[]) => {
+    if (method === 'eth_chainId') return '0x1';
+    if (method === 'eth_blockNumber') return '0x' + head.toString(16);
+    if (method === 'eth_getBlockByNumber') return { hash: '0x' + '11'.repeat(32), timestamp: '0x' + Math.floor(Date.now() / 1000).toString(16) };
+    const amount = txs.get(params[0] as string);
+    if (amount === undefined) return null;
+    return { status: '0x1', blockNumber: '0x3e8', blockHash: '0x' + '11'.repeat(32), logs: [{
+      address: '0xdac17f958d2ee523a2206206994597c13d831ec7', topics: [transfer, '0x' + '0'.repeat(64), '0x' + receiver.slice(2).padStart(64, '0')],
+      data: '0x' + amount.toString(16).padStart(64, '0'), logIndex: '0x0' }] };
+  };
+  const shop = buildApp({
+    pool, origin: 'http://localhost:5173', secureCookies: false,
+    analysis: { adminUserIds: [boss.json().user.id], generate: async () => { throw new Error('not used'); } },
+    payments: { rpcs: [rpc, rpc], receiver, confirmations: 32, orderTtlHours: 24 },
+  });
+  await shop.ready();
+  try {
+    const as = (response: { headers: Record<string, unknown> }) => ({ ...headers, cookie: cookie(response) });
+    const level = (await shop.inject('/api/academy')).json().levels.find((l: { free: boolean }) => !l.free).level as number;
+    const levelOf = async (who: { headers: Record<string, unknown> }) =>
+      (await shop.inject({ url: '/api/academy', headers: as(who) })).json().levels.find((l: { level: number }) => l.level === level);
+
+    // Sin precio no hay compra; solo un administrador fija precios.
+    assert.equal((await shop.inject({ method: 'POST', url: '/api/academy/orders', headers: as(buyer), payload: { level } })).statusCode, 409);
+    assert.equal((await shop.inject({ method: 'POST', url: '/api/academy/prices', headers: as(buyer), payload: { level, priceUsdt: '1' } })).statusCode, 403);
+    const priced = await shop.inject({ method: 'POST', url: '/api/academy/prices', headers: as(boss), payload: { level, priceUsdt: '49.99' } });
+    assert.equal(priced.json().priceUsdt, 49.99);
+    assert.equal((await levelOf(other)).priceUsdt, 49.99);
+    assert.equal((await shop.inject({ method: 'POST', url: '/api/academy/orders', payload: { level }, headers })).statusCode, 401);
+
+    // Importes únicos por orden abierta y reutilización de la orden del mismo usuario.
+    const order = (await shop.inject({ method: 'POST', url: '/api/academy/orders', headers: as(buyer), payload: { level } })).json();
+    const again = (await shop.inject({ method: 'POST', url: '/api/academy/orders', headers: as(buyer), payload: { level } })).json();
+    const rival = (await shop.inject({ method: 'POST', url: '/api/academy/orders', headers: as(other), payload: { level } })).json();
+    assert.equal(again.id, order.id);
+    assert.notEqual(rival.amountUsdt, order.amountUsdt);
+    assert.match(order.amountUsdt, /^49\.99\d{4}$/);
+    assert.equal(order.receiver, receiver);
+    const micro = (usdt: string) => BigInt(usdt.replace('.', ''));
+
+    // Otro usuario no puede usar la orden ajena, ni el pago ajeno sirve para su orden (importe distinto).
+    const hash = '0x' + 'aa'.repeat(32);
+    txs.set(hash, micro(order.amountUsdt));
+    assert.equal((await shop.inject({ method: 'POST', url: `/api/academy/orders/${order.id}/transaction`, headers: as(other), payload: { txHash: hash } })).statusCode, 404);
+    assert.equal((await shop.inject({ method: 'POST', url: `/api/academy/orders/${rival.id}/transaction`, headers: as(other), payload: { txHash: hash } })).statusCode, 422);
+    assert.equal((await shop.inject({ method: 'POST', url: `/api/academy/orders/${order.id}/transaction`, headers: as(buyer), payload: { txHash: 'nope' } })).statusCode, 400);
+    const unknown = await shop.inject({ method: 'POST', url: `/api/academy/orders/${order.id}/transaction`, headers: as(buyer), payload: { txHash: '0x' + 'bb'.repeat(32) } });
+    assert.equal(unknown.json().status, 'awaiting_payment');
+
+    // Con pocas confirmaciones queda en confirmación y el nivel sigue bloqueado.
+    head = 1010;
+    const submitted = await shop.inject({ method: 'POST', url: `/api/academy/orders/${order.id}/transaction`, headers: as(buyer), payload: { txHash: hash } });
+    assert.equal(submitted.json().status, 'confirming');
+    assert.equal(submitted.json().confirmations, 11);
+    assert.equal((await levelOf(buyer)).unlocked, false);
+
+    // Tras 32 confirmaciones se marca pagada y solo el comprador ve el nivel desbloqueado.
+    head = 1031;
+    const paid = await shop.inject({ method: 'POST', url: `/api/academy/orders/${order.id}/refresh`, headers: as(buyer) });
+    assert.equal(paid.json().status, 'paid');
+    assert.equal((await levelOf(buyer)).unlocked, true);
+    assert.equal((await levelOf(buyer)).owned, true);
+    assert.equal((await levelOf(other)).unlocked, false);
+
+    // El mismo hash no paga una segunda orden, aunque el importe coincidiera.
+    await pool.query('UPDATE academy_orders SET amount_micro = $1 WHERE id = $2', [micro(order.amountUsdt).toString(), rival.id]);
+    const reused = await shop.inject({ method: 'POST', url: `/api/academy/orders/${rival.id}/transaction`, headers: as(other), payload: { txHash: hash } });
+    assert.equal(reused.statusCode, 409);
+    // Puede recomprarse: una nueva orden del mismo nivel.
+    const rebuy = await shop.inject({ method: 'POST', url: '/api/academy/orders', headers: as(buyer), payload: { level } });
+    assert.equal(rebuy.statusCode, 201);
+    assert.notEqual(rebuy.json().id, order.id);
+    // Precio mínimo de 1 USDT.
+    assert.equal((await shop.inject({ method: 'POST', url: '/api/academy/prices', headers: as(boss), payload: { level, priceUsdt: '0.5' } })).statusCode, 400);
+
+    // Un importe en confirmación sigue reservado aunque su orden haya vencido.
+    const third = await register('third-buyer@example.com');
+    const pending = (await shop.inject({ method: 'POST', url: '/api/academy/orders', headers: as(third), payload: { level } })).json();
+    const pendingHash = '0x' + 'cc'.repeat(32);
+    txs.set(pendingHash, micro(pending.amountUsdt));
+    head = 1005;
+    assert.equal((await shop.inject({ method: 'POST', url: `/api/academy/orders/${pending.id}/transaction`, headers: as(third), payload: { txHash: pendingHash } })).json().status, 'confirming');
+    await pool.query("UPDATE academy_orders SET expires_at = now() - interval '1 day' WHERE id = $1", [pending.id]);
+    const taken = await pool.query(
+      `SELECT count(*)::int AS n FROM academy_orders WHERE amount_micro = $1
+         AND (status = 'confirming' OR (status = 'awaiting_payment' AND expires_at > now() - interval '10 minutes'))`, [micro(pending.amountUsdt).toString()]);
+    assert.equal(taken.rows[0].n, 1);
+
+    // Si la transacción desaparece más de una hora, la orden se reabre y libera el hash.
+    txs.delete(pendingHash);
+    assert.equal((await shop.inject({ method: 'POST', url: `/api/academy/orders/${pending.id}/refresh`, headers: as(third) })).json().status, 'confirming');
+    await pool.query("UPDATE academy_orders SET submitted_at = now() - interval '2 hours' WHERE id = $1", [pending.id]);
+    const reopened = (await shop.inject({ method: 'POST', url: `/api/academy/orders/${pending.id}/refresh`, headers: as(third) })).json();
+    assert.equal(reopened.status, 'awaiting_payment');
+    assert.equal(reopened.txHash, null);
+
+    // Sin configuración de pagos, las órdenes responden 503.
+    assert.equal((await app.inject({ method: 'POST', url: '/api/academy/orders', headers: as(buyer), payload: { level } })).statusCode, 503);
+  } finally {
+    await shop.close();
+  }
+});

@@ -87,5 +87,13 @@ export type AcademyCapsule = {
 };
 /** unlocked: nivel gratuito o sesión de administrador (lo decide el backend). */
 /** manual: URL del manual completo del nivel si está desbloqueado; hasManual indica que existe. */
-export type AcademyLevel = { level: number; name: string; free: boolean; priceUsdt: number | null; unlocked: boolean; hasManual?: boolean; manual?: string | null; capsules: AcademyCapsule[] };
+/** owned: el usuario de la sesión compró el nivel (pago confirmado en la red). */
+export type AcademyLevel = { level: number; name: string; free: boolean; priceUsdt: number | null; unlocked: boolean; owned?: boolean; hasManual?: boolean; manual?: string | null; capsules: AcademyCapsule[] };
 export type AcademyCatalog = { admin: boolean; levels: AcademyLevel[] };
+/** Orden de compra de un nivel con USDT (ERC-20). amountUsdt lleva 6 decimales y es único por orden. */
+export type AcademyOrder = {
+  id: string; level: number; status: 'awaiting_payment' | 'confirming' | 'paid'; expired: boolean;
+  priceUsdt: string; amountUsdt: string; network: string; token: string; contract: string; receiver: string;
+  txHash: string | null; createdAt: string; expiresAt: string; paidAt: string | null;
+  requiredConfirmations: number | null; confirmations?: number; message?: string;
+};

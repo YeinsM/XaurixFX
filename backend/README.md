@@ -30,6 +30,20 @@ All request/response bodies are JSON except the empty logout response. Errors us
 | `POST /api/analysis/generate` | Admin session + Origin | Same as `analysis:publish` for today's date (paid Gemini call); 5/hour. Admins: explicit existing account IDs in comma-separated `ANALYSIS_ADMIN_USER_IDS` in `backend/.env`; no default admin and no email-based grants. 401 without session, 403 if not admin, 502 if Gemini fails. `GET /api/auth/me` returns `canGenerateAnalysis`. |
 | `GET /api/analysis/:date/images/:scenario` | Public | Scenario image (`A`/`B`) generated after the report: prompt 2 (A), then prompt 3 (B), model `GEMINI_IMAGE_MODEL` (default `gemini-3-pro-image`, Nano Banana Pro: precise text rendering; 16:9, 2K). Bytes stored through `ImageStore` (local `ANALYSIS_IMAGE_DIR`, default `storage/analysis-images`, git-ignored; swap for a cloud implementation in `src/analysis/imageStore.ts`). Listing includes `images[]`. |
 
+| `GET /api/academy/orders` | Session | `{orders}` of the session owner (latest 30) |
+| `POST /api/academy/orders` | Session + origin | `{level}` → 201 order with unique `amountUsdt` (price + 0.000001–0.009999), receiver and expiry; reuses an open order of the same level. 409 without price, 400 for free levels, 429 with 6 open orders. |
+| `POST /api/academy/orders/:id/transaction` | Session + origin | `{txHash}` → order `confirming`/`paid` with `confirmations`; 422 if the transfer does not match; 409 if the hash already paid another order; not yet visible: unchanged order + `message`. |
+| `POST /api/academy/orders/:id/refresh` | Session + origin | Re-checks a `confirming` order; marks it `paid` at the required confirmations. |
+| `POST /api/academy/prices` | Admin session + origin | `{level, priceUsdt: "49.99" \| null}`; minimum 1 USDT, 6 decimals; `null` removes the price. |
+
+## USDT course purchases (ERC-20)
+
+Flow: order with a unique amount → the buyer sends exactly that USDT amount on Ethereum mainnet to the receiver → submits the transaction hash → the server checks it with every node in `ETH_RPC_URLS` and accepts only when all agree: chain `0x1`, successful receipt, `Transfer` log of the USDT contract `0xdac17f958d2ee523a2206206994597c13d831ec7` to the receiver for the exact amount, canonical block, block time inside the order window (±2 min). The hash is reserved (`UNIQUE tx_hash`) only once valid; the level unlocks after `ETH_CONFIRMATIONS` blocks. The amount stays reserved while an order is confirming; a transaction that disappears for over an hour reopens the order. Unique amounts attribute payments without trusting the sender address.
+
+Settings (`backend/.env`, all optional): `USDT_RECEIVER_ADDRESS` (default: the wallet confirmed on 2026-12-01 in `docs/project.md`), `ETH_RPC_URLS` (comma-separated; default PublicNode and dRPC, keyless), `ETH_CONFIRMATIONS` (default 32), `ACADEMY_ORDER_TTL_HOURS` (default 24).
+
+Not automated: refunds, overpayments or wrong amounts (they stay as invalid submissions; reconcile manually from the wallet history), and payments on other networks.
+
 ## Daily XAUUSD analysis
 
 The backend sends the complete Spanish XAUUSD prompt to Gemini in one `models.generateContent` request, with Google Search available. Only `GEMINI_API_KEY` is required for generation; `GEMINI_MODEL` is optional (default: `gemini-4-hydrogen`). Keys stay in the ignored `backend/.env`. No GoldPrice subscription, candle count, indicator computation or response JSON schema blocks the request.

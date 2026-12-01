@@ -9,6 +9,7 @@ import { createSession, findUserByEmail, getSessionUser, registerUser, revokeSes
 import { analysisQuery, emptyQuery, loginBody, profileBody, registerBody } from './schemas.js';
 import { content } from './content.js';
 import { registerAcademy } from './academy.js';
+import { listOwnedLevels, listPrices, registerPurchases, type PaymentSettings } from './payments/orders.js';
 import { createNewsService } from './news.js';
 import { listAnalysisRecords } from './analysisRepository.js';
 import type { AnalysisRecord } from './analysis/types.js';
@@ -21,7 +22,7 @@ class HttpError extends Error {
 
 export type AnalysisTrigger = { adminUserIds: string[]; generate: () => Promise<AnalysisRecord> };
 
-export function buildApp(options: { pool: Pool; origin: string; secureCookies: boolean; logger?: boolean; analysis?: AnalysisTrigger; imageStore?: ImageStore }) {
+export function buildApp(options: { pool: Pool; origin: string; secureCookies: boolean; logger?: boolean; analysis?: AnalysisTrigger; imageStore?: ImageStore; payments?: PaymentSettings }) {
   const { pool, origin, secureCookies } = options;
   const allowedOrigins = loopbackOrigins(origin);
   const imageRepository = createScenarioImageRepository(pool);
@@ -54,8 +55,9 @@ export function buildApp(options: { pool: Pool; origin: string; secureCookies: b
   app.setErrorHandler((error, request, reply) => {
     const err = error as Error & { statusCode?: number; validation?: unknown; code?: string };
     if (err.validation) return reply.code(400).send({ message: 'Datos inválidos. Revisa los campos y no incluyas propiedades adicionales.' });
-    if (err.code === '23505') return reply.code(409).send({ message: 'Ya existe una cuenta con ese correo electrónico.' });
-    const status = err.statusCode && err.statusCode >= 400 && err.statusCode < 500 ? err.statusCode : 500;
+    if (err.code === '23505' && request.url.startsWith('/api/auth/')) return reply.code(409).send({ message: 'Ya existe una cuenta con ese correo electrónico.' });
+    // 503 lo lanzan rutas propias (p. ej. pagos sin red) con mensaje seguro para el usuario.
+    const status = err.statusCode && ((err.statusCode >= 400 && err.statusCode < 500) || err.statusCode === 503) ? err.statusCode : 500;
     if (status === 500) {
       // Do not log SQL error detail or bodies: they can include emails/passwords.
       request.log.error({ requestId: request.id, code: err.code ?? 'INTERNAL' }, 'Request failed');
@@ -85,11 +87,20 @@ export function buildApp(options: { pool: Pool; origin: string; secureCookies: b
   });
   app.get('/api/content', { schema: { querystring: emptyQuery } }, async () => content);
   // Los administradores (mismos IDs que el análisis, nunca por correo) ven todos los niveles desbloqueados.
-  registerAcademy(app, {
+  // Un usuario ve desbloqueados los niveles que compró (orden pagada y confirmada en la red).
+  const academy = registerAcademy(app, {
     isAdmin: async request => {
       const user = await getSessionUser(pool, request.cookies[cookieName]);
       return Boolean(user && analysisAdmins.has(user.id));
     },
+    ownedLevels: async request => {
+      const user = await getSessionUser(pool, request.cookies[cookieName]);
+      return user ? listOwnedLevels(pool, user.id) : new Set<number>();
+    },
+    prices: () => listPrices(pool),
+  });
+  registerPurchases(app, {
+    pool, requireUser, isAdmin: user => analysisAdmins.has(user.id), levels: academy.levels, payments: options.payments,
   });
   app.get('/api/news', { schema: { querystring: emptyQuery } }, async (_request, reply) => {
     try { return await getNews(); }

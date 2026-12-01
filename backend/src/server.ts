@@ -6,6 +6,7 @@ import { registerAnalysisScheduler, startDailyAnalysisScheduler } from './analys
 import { readConfig } from './config.js';
 import { createPool } from './db.js';
 import { migrate } from './migrate.js';
+import { createJsonRpc } from './payments/usdt.js';
 
 const config = readConfig();
 const pool = createPool(config.databaseUrl);
@@ -17,6 +18,7 @@ const runAnalysis = createAnalysisPipeline({
 });
 const app = buildApp({
   pool, origin: config.origin, secureCookies: config.secureCookies, logger: true, imageStore,
+  payments: { rpcs: config.ethRpcUrls.map(url => createJsonRpc(url)), receiver: config.usdtReceiver, confirmations: config.ethConfirmations, orderTtlHours: config.orderTtlHours },
   analysis: { adminUserIds: config.analysisAdminUserIds, generate: () => runAnalysis(santoDomingoDate(new Date())) },
 });
 logImageError = error => app.log.error({ errorName: error instanceof Error ? error.name : 'unknown' }, 'Scenario image generation failed');

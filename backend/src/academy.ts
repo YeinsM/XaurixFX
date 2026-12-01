@@ -23,9 +23,21 @@ export function srtToVtt(srt: string): string {
   return 'WEBVTT\n\n' + srt.replace(/\r/g, '').replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g, '$1.$2').trim() + '\n';
 }
 
-/** isAdmin decide en el servidor (por sesión e ID de usuario) si se desbloquean los niveles de pago. */
-export function registerAcademy(app: FastifyInstance, options: { root?: string; isAdmin?: (request: FastifyRequest) => Promise<boolean> } = {}) {
+/**
+ * isAdmin y ownedLevels deciden en el servidor (por sesión) si se desbloquean los niveles de pago:
+ * un administrador ve todos; un usuario, los que compró. prices sustituye el precio del manifiesto.
+ */
+export function registerAcademy(app: FastifyInstance, options: {
+  root?: string;
+  isAdmin?: (request: FastifyRequest) => Promise<boolean>;
+  ownedLevels?: (request: FastifyRequest) => Promise<ReadonlySet<number>>;
+  prices?: () => Promise<ReadonlyMap<number, number>>;
+} = {}) {
   const isAdmin = async (request: FastifyRequest) => (options.isAdmin ? options.isAdmin(request).catch(() => false) : false);
+  const owned = async (request: FastifyRequest): Promise<ReadonlySet<number>> =>
+    (options.ownedLevels ? options.ownedLevels(request).catch(() => new Set<number>()) : new Set<number>());
+  const canAccess = async (request: FastifyRequest, level: Level) =>
+    level.free || (await owned(request)).has(level.level) || await isAdmin(request);
   const root = path.resolve(options.root ?? process.env.ACADEMY_CONTENT_DIR ?? defaultAcademyRoot);
   let cached: Manifest | undefined;
   const manifest = async () => (cached ??= JSON.parse(await readFile(path.join(root, 'catalogo.json'), 'utf8')) as Manifest);
@@ -35,16 +47,21 @@ export function registerAcademy(app: FastifyInstance, options: { root?: string; 
   app.get('/api/academy', async (request, reply) => {
     let data: Manifest;
     try { data = await manifest(); } catch { return reply.code(503).send({ message: 'El contenido de la Academia no está disponible.' }); }
-    const admin = await isAdmin(request);
+    const [admin, purchased, prices] = await Promise.all([
+      isAdmin(request), owned(request), options.prices ? options.prices().catch(() => undefined) : undefined,
+    ]);
+    if (options.prices && !prices) return reply.code(503).send({ message: 'Los precios de la Academia no están disponibles.' });
     // La respuesta depende de la sesión: no debe compartirse en cachés.
     reply.header('Cache-Control', 'private, no-store');
     return {
       admin,
       levels: data.levels.map(level => {
-        // Solo niveles gratuitos (o un administrador) exponen sus medios: aún no existe compra ni matrícula.
-        const unlocked = level.free || admin;
+        // Solo niveles gratuitos, comprados o vistos por un administrador exponen sus medios.
+        const isOwned = !level.free && purchased.has(level.level);
+        const unlocked = level.free || isOwned || admin;
+        const priceUsdt = level.free ? null : prices ? prices.get(level.level) ?? null : level.priceUsdt;
         return {
-          level: level.level, name: level.name, free: level.free, priceUsdt: level.priceUsdt, unlocked,
+          level: level.level, name: level.name, free: level.free, priceUsdt, owned: isOwned, unlocked,
           hasManual: Boolean(level.manual),
           manual: unlocked && level.manual ? `/api/academy/manual/${level.level}` : null,
           capsules: level.capsules.map(c => ({
@@ -61,7 +78,7 @@ export function registerAcademy(app: FastifyInstance, options: { root?: string; 
     try { data = await manifest(); } catch { return reply.code(503).send({ message: 'El contenido de la Academia no está disponible.' }); }
     const level = data.levels.find(l => String(l.level) === request.params.level);
     if (!level?.manual) return reply.code(404).send({ message: 'Recurso no encontrado.' });
-    if (!level.free && !(await isAdmin(request))) return reply.code(403).send({ message: 'Este nivel estará disponible al adquirirlo.' });
+    if (!(await canAccess(request, level))) return reply.code(403).send({ message: 'Este nivel estará disponible al adquirirlo.' });
     const file = path.resolve(root, level.folder, level.manual);
     if (!file.startsWith(root + path.sep)) return reply.code(404).send({ message: 'Recurso no encontrado.' });
     let size: number;
@@ -80,7 +97,7 @@ export function registerAcademy(app: FastifyInstance, options: { root?: string; 
     const level = data.levels.find(l => l.capsules.some(c => c.id === id));
     const capsule = level?.capsules.find(c => c.id === id);
     if (!level || !capsule || !(kind in KINDS)) return reply.code(404).send({ message: 'Recurso no encontrado.' });
-    if (!level.free && !(await isAdmin(request))) return reply.code(403).send({ message: 'Este nivel estará disponible al adquirirlo.' });
+    if (!(await canAccess(request, level))) return reply.code(403).send({ message: 'Este nivel estará disponible al adquirirlo.' });
 
     // Solo nombres del manifiesto, y nunca fuera de la carpeta de contenido.
     const file = path.resolve(root, level.folder, capsule[kind as Kind]);
@@ -108,4 +125,6 @@ export function registerAcademy(app: FastifyInstance, options: { root?: string; 
     return reply.code(206).header('Content-Range', `bytes ${start}-${end}/${size}`).header('Content-Length', end - start + 1)
       .send(createReadStream(file, { start, end }));
   });
+
+  return { levels: async () => (await manifest()).levels.map(l => ({ level: l.level, free: l.free })) };
 }

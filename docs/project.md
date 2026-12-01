@@ -52,3 +52,12 @@ Actualización 2026-11-15: se añadió una sección Noticias independiente. Los 
 Actualización 2026-11-17: apartado público **Análisis** con informes diarios de XAUUSD a las 08:00 de República Dominicana, persistidos en PostgreSQL e historial. Corrección solicitada por el usuario: enviar el prompt directamente a Gemini y mostrar su respuesta íntegra. El flujo activo usa una llamada con Google Search habilitado, sin depender de GoldPrice, cálculos previos ni JSON obligatorio. Las limitaciones de datos las explica Gemini en su propia respuesta. El contenido no ejecuta operaciones. Evidencia y límites de validación: [APP-10](work.md).
 
 Actualización 2026-11-17: generación automática diaria a las 08:00 `America/Santo_Domingo`; generación manual solo para cuentas autorizadas explícitamente por ID (`ANALYSIS_ADMIN_USER_IDS`). Consultar/actualizar no consume Gemini. Se reutiliza el informe publicado del día aun al cambiar el prompt y las imágenes ya intentadas, con bloqueo por fecha. El cron necesita el backend y PostgreSQL disponibles; no se ha autorizado ni configurado un alojamiento/servicio 24/7 nuevo.
+
+## Decisiones del usuario — 2026-12-01
+- Billetera receptora de USDT (ERC-20, red Ethereum): `0x0738f7da0ab0e5651b7a8ce4e2dc2dbaf14fbe59`.
+- Confirmaciones antes de liberar un curso: 32 bloques (finalidad).
+- Lectura de la blockchain: lo elige el equipo técnico; el usuario solo aporta el hash de la transacción.
+- Precios de los niveles 3–8 (por nivel o paquete): pendiente. Sin precio, el nivel sigue mostrando «Precio por definir» y no se puede comprar.
+- Alojamiento: VPS propio, preferiblemente con plan gratuito; la cuenta la crea el usuario.
+- Locución ElevenLabs (plan gratuito, sin uso comercial): se mantiene por ahora; el usuario decidirá antes de vender.
+- Widgets de TradingView: se mantienen con la atribución visible que exigen sus términos.

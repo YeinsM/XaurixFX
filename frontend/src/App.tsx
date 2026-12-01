@@ -62,7 +62,7 @@ export default function App() {
       {page === 'home' && <HomePage />}
       {page === 'news' && <NewsPage />}
       {page === 'analysis' && <AnalysisPage canGenerate={canGenerateAnalysis} />}
-      {page === 'academy' && <AcademyPage userId={user?.id} />}
+      {page === 'academy' && <AcademyPage userId={user?.id} onLogin={() => setAuthOpen(true)} />}
       {page === 'broker' && <BrokerPage />}
       {page === 'community' && <CommunityPage />}
       {page === 'settings' && (user

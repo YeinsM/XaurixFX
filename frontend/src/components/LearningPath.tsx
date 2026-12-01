@@ -1,14 +1,17 @@
 import { useEffect, useRef, useState } from 'react';
 import { BookOpen, Clock3, FileText, Lock, PlayCircle, Subtitles, Volume2 } from 'lucide-react';
 import { api } from '../lib/api';
-import type { AcademyCatalog, AcademyLevel } from '../types';
+import type { AcademyCatalog, AcademyLevel, AcademyOrder } from '../types';
+import { PriceEditor, PurchaseBox } from './PurchaseBox';
 
 const minutes = (level: AcademyLevel) => Math.max(1, Math.round(level.capsules.reduce((s, c) => s + c.durationSec, 0) / 60));
 export const priceLabel = (level: AcademyLevel) =>
   level.free ? 'Gratis' : level.priceUsdt != null ? `${level.priceUsdt} USDT` : 'Precio por definir';
 
-/** Vista de un nivel: reproductor y guía PDF si es gratuito; temario bloqueado si es de pago. */
-export function LevelPanel({ level, initial = 0 }: { level: AcademyLevel; initial?: number }) {
+type Purchase = { signedIn: boolean; admin: boolean; order?: AcademyOrder; onLogin?: () => void; onOrder: (order: AcademyOrder) => void; onChanged: () => void };
+
+/** Vista de un nivel: reproductor y guía PDF si está desbloqueado; temario y compra si es de pago. */
+export function LevelPanel({ level, initial = 0, purchase }: { level: AcademyLevel; initial?: number; purchase?: Purchase }) {
   const [index, setIndex] = useState(initial);
   const capsule = level.capsules[Math.min(index, level.capsules.length - 1)];
   return (
@@ -17,7 +20,9 @@ export function LevelPanel({ level, initial = 0 }: { level: AcademyLevel; initia
         <div><span className="eyebrow">NIVEL {level.level}</span><h2>{level.name}</h2></div>
         <span className={`level-price ${level.free ? 'free' : ''}`}>{!level.unlocked && <Lock size={13} />}{priceLabel(level)}</span>
       </div>
-      {!level.free && level.unlocked && <p className="admin-note">Vista de administrador: nivel de pago desbloqueado.</p>}
+      {level.owned && <p className="owned-note">Nivel comprado: tienes acceso completo.</p>}
+      {!level.free && level.unlocked && !level.owned && <p className="admin-note">Vista de administrador: nivel de pago desbloqueado.</p>}
+      {purchase?.admin && !level.free && <PriceEditor key={String(level.priceUsdt)} level={level} onSaved={purchase.onChanged} />}
       {level.manual && (
         <div className="level-manual">
           <BookOpen size={20} />
@@ -51,7 +56,8 @@ export function LevelPanel({ level, initial = 0 }: { level: AcademyLevel; initia
         </div>
       ) : (
         <div className="level-locked">
-          <div className="level-locked-note"><Lock size={18} /><p><strong>Nivel de pago · {priceLabel(level)}.</strong> Podrás ver los videos y descargar las guías cuando se habilite la compra de este nivel. Este es su temario:</p></div>
+          <div className="level-locked-note"><Lock size={18} /><p><strong>Nivel de pago · {priceLabel(level)}.</strong> {level.priceUsdt != null ? 'Al comprarlo podrás ver los videos y descargar las guías y el manual.' : 'Podrás ver los videos y descargar las guías cuando se habilite la compra de este nivel.'} Este es su temario:</p></div>
+          {purchase && <PurchaseBox level={level} order={purchase.order} signedIn={purchase.signedIn} onLogin={purchase.onLogin} onOrder={purchase.onOrder} onPaid={purchase.onChanged} />}
           <ul className="capsule-syllabus">
             {level.capsules.map(c => <li key={c.id}><Lock size={14} /><span><strong>{c.title}</strong><small>{c.topic} · {c.objective}</small></span></li>)}
           </ul>
@@ -61,8 +67,9 @@ export function LevelPanel({ level, initial = 0 }: { level: AcademyLevel; initia
   );
 }
 
-export function LearningPath({ userId }: { userId?: string }) {
+export function LearningPath({ userId, onLogin }: { userId?: string; onLogin?: () => void }) {
   const [data, setData] = useState<AcademyCatalog | null>(null);
+  const [orders, setOrders] = useState<AcademyOrder[]>([]);
   const [error, setError] = useState('');
   const [selected, setSelected] = useState<number | null>(null);
   const panel = useRef<HTMLDivElement>(null);
@@ -73,6 +80,12 @@ export function LearningPath({ userId }: { userId?: string }) {
   }
   // El desbloqueo depende de la sesión: recarga al iniciar o cerrar sesión.
   useEffect(() => { void load(); }, [userId]);
+  // Órdenes del usuario: permiten retomar un pago pendiente al volver a la página.
+  useEffect(() => {
+    setOrders([]);
+    if (userId) void api<{ orders: AcademyOrder[] }>('/academy/orders').then(r => setOrders(r.orders)).catch(() => {});
+  }, [userId]);
+  const upsertOrder = (order: AcademyOrder) => setOrders(list => [order, ...list.filter(o => o.id !== order.id)]);
   useEffect(() => { if (selected !== null) panel.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }, [selected]);
 
   const level = data?.levels.find(l => l.level === selected);
@@ -88,10 +101,13 @@ export function LearningPath({ userId }: { userId?: string }) {
               <h3>{l.name}</h3>
               <span className="level-meta">{l.capsules.length} cápsulas · {minutes(l)} min</span>
               <span className={`level-price ${l.free ? 'free' : ''}`}>{!l.unlocked && <Lock size={12} />}{priceLabel(l)}</span>
-              {!l.free && l.unlocked && <span className="level-admin">Desbloqueado · admin</span>}
+              {!l.free && l.unlocked && <span className="level-admin">{l.owned ? 'Comprado' : 'Desbloqueado · admin'}</span>}
             </button>
           ))}</div>}
-      <div ref={panel}>{level && <LevelPanel key={level.level} level={level} />}</div>
+      <div ref={panel}>{level && <LevelPanel key={level.level} level={level} purchase={{
+        signedIn: Boolean(userId), admin: Boolean(data?.admin), onLogin, onOrder: upsertOrder, onChanged: () => void load(),
+        order: orders.find(o => o.level === level.level && o.status !== 'paid'),
+      }} />}</div>
       <p className="path-note">Contenido educativo con datos simulados. No es asesoría de inversión: operar con apalancamiento puede causar pérdidas rápidas. Practica primero en cuenta demo.</p>
     </section>
   );
