@@ -1,0 +1,2 @@
+# Las migraciones se validan por checksum: deben conservar LF en cualquier sistema.
+backend/migrations/*.sql text eol=lf
